@@ -351,6 +351,15 @@ class ExperimentManager:
             assert vec_normalize is not None
             vec_normalize.save(os.path.join(self.params_path, "vecnormalize.pkl"))
 
+        # Write a completion marker to signal that this run finished successfully
+        try:
+            completion_marker_path = os.path.join(self.save_path, "TRAINING_COMPLETED")
+            with open(completion_marker_path, "w") as f:
+                f.write("ok\n")
+        except Exception as e:
+            # Do not fail training on marker write issues; just print a warning
+            print(f"Warning: failed to write completion marker: {e}")
+
     def _save_config(self, saved_hyperparams: Dict[str, Any]) -> None:
         """
         Save unprocessed hyperparameters, this can be use later
@@ -663,19 +672,40 @@ class ExperimentManager:
         :param eval_env:
         :return:
         """
+        # Check if observation space has infinite bounds (not supported by VecNormalize)
+        # Note: We need to check both gymnasium.spaces.Box and old gym.spaces.box.Box
+        obs_space = env.observation_space
+        has_inf_bounds = False
+        # Check if it's a Box space (either from gymnasium or old gym)
+        if isinstance(obs_space, spaces.Box) or type(obs_space).__name__ == 'Box':
+            # Handle both gymnasium and old gym Box spaces
+            try:
+                if hasattr(obs_space, 'low') and hasattr(obs_space, 'high'):
+                    has_inf_bounds = (
+                        np.any(np.isinf(obs_space.low)) or np.any(np.isinf(obs_space.high))
+                    )
+            except (ValueError, AttributeError):
+                # If we can't check, assume no infinite bounds
+                pass
+            
+            if self.verbose > 0 and has_inf_bounds:
+                print(f"Found infinite bounds in observation space")
+        
+        if self.verbose > 0:
+            print(f"Observation space type: {type(obs_space)}, has_inf_bounds: {has_inf_bounds}")
+        
         # Pretrained model, load normalization
         path_ = os.path.join(os.path.dirname(self.trained_agent), self.env_name)
         path_ = os.path.join(path_, "vecnormalize.pkl")
 
-        if os.path.exists(path_):
+        if os.path.exists(path_) and not has_inf_bounds:
             print("Loading saved VecNormalize stats")
             env = VecNormalize.load(path_, env)
             # Deactivate training and reward normalization
             if eval_env:
                 env.training = False
                 env.norm_reward = False
-
-        elif self.normalize:
+        elif self.normalize and not has_inf_bounds:
             # Copy to avoid changing default values by reference
             local_normalize_kwargs = self.normalize_kwargs.copy()
             # In eval env: turn off reward normalization and normalization stats updates.
@@ -689,6 +719,9 @@ class ExperimentManager:
                 else:
                     print("Normalizing input and reward")
             env = VecNormalize(env, **local_normalize_kwargs)
+        elif self.normalize and has_inf_bounds:
+            if self.verbose > 0:
+                print("Skipping normalization: observation space contains infinite bounds")
         return env
 
     def create_envs(

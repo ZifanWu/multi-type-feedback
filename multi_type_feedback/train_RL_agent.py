@@ -2,16 +2,23 @@
 
 import os
 import typing
+import glob
+import collections
+from typing import Deque
 
 # register custom envs
 import numpy
 import torch
 import gymnasium as gym
 from imitation.rewards.reward_function import RewardFn
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common import logger as sb_logger
 
 from multi_type_feedback.networks import (
     LightningCnnNetwork,
     LightningNetwork,
+    LightningNetworkWithL2LastLayer,
+    calculate_single_reward_loss,
 )
 from multi_type_feedback.utils import TrainingUtils
 from train_baselines.exp_manager import ExperimentManager
@@ -27,14 +34,30 @@ class CustomReward(RewardFn):
         vec_env_norm_fn: typing.Callable = None,
         action_is_discrete: bool = False,
         action_dim: int = 1,
+        environment_name: str = "HalfCheetah-v5",
         device: str = "cuda",
     ):
         """Initialize custom reward."""
         super().__init__()
         self.device = device
 
+        # Build minimal env to recover input spaces for model reconstruction
+        tmp_env_for_model = TrainingUtils.setup_environment(environment_name, save_reset_wrapper=False)
+        obs_space = tmp_env_for_model.observation_space
+        act_space = tmp_env_for_model.action_space
+        try:
+            tmp_env_for_model.close()
+        except Exception:
+            pass
+
+        # loss_function is required by the constructor but unused during inference
         self.reward_model = reward_model_cls.load_from_checkpoint(
-            reward_model_path, map_location=device
+            reward_model_path,
+            map_location=device,
+            input_spaces=(obs_space, act_space),
+            action_hidden_dim=32,
+            loss_function=calculate_single_reward_loss,
+            learning_rate=1e-5,
         )
 
         self.rewards = []
@@ -98,32 +121,125 @@ class CustomReward(RewardFn):
             return mean_rewards.cpu().numpy()
 
 
+class PredictedRewardCallback(BaseCallback):
+    """Callback to log predicted reward from reward model in the same format as ground truth reward."""
+    
+    def __init__(self, episode_rewards: Deque[float], *args, **kwargs):
+        """
+        Args:
+            episode_rewards: A queue that episode rewards will be placed into.
+            *args: Passed through to `BaseCallback`.
+            **kwargs: Passed through to `BaseCallback`.
+        """
+        self.episode_rewards = episode_rewards
+        super().__init__(*args, **kwargs)
+    
+    def _on_step(self) -> bool:
+        return True
+    
+    def _on_rollout_start(self) -> None:
+        """Log mean predicted reward at the start of each rollout."""
+        if len(self.episode_rewards) == 0:
+            return
+        mean = sum(self.episode_rewards) / len(self.episode_rewards)
+        assert isinstance(self.logger, sb_logger.Logger)
+        # Log in the same format as ground truth reward (rollout/ep_rew_mean)
+        # but with a suffix to distinguish it as predicted reward
+        self.logger.record("rollout/ep_rew_predicted_mean", mean)
+
+
 def main():
     parser = TrainingUtils.setup_base_parser()
     parser.add_argument(
         "--reward-model-folder",
         type=str,
-        default="reward_models",
+        default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/reward_models",
         help="Folder of trained reward models",
     )
     parser.add_argument(
         "--save-folder",
         type=str,
-        default="trained_agents",
+        default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/trained_agents",
         help="Folder for finished feedback RL agents",
     )
     parser.add_argument(
         "--feedback-type", type=str, default="evaluative", help="Type of feedback"
     )
+    parser.add_argument(
+        "--metric", type=str, default='gt_return', 
+        help="Metric name to monitor: gt_return, opt_adv, s_dist, "
+    )
+    parser.add_argument(
+        "--prune-percent", type=float, default=None,
+        help="Prune percent of the dataset: gt_return, opt_adv, s_dist, "
+    )
+    parser.add_argument(
+        "--prune-from-highest", action="store_true", default=False,
+        help="Prune from the highest metric value"
+    )
+    parser.add_argument(
+        "--initial-epochs", type=int, default=None,
+        help="Initial epochs for two-stage training"
+    )
+    parser.add_argument(
+        "--l2-weight", type=float, default=None,
+        help="L2 regularization weight for the last layer"
+    )
+    parser.add_argument(
+        "--use-same-seed-for-second-stage", action="store_true", default=False,
+        help="Use the same seed for the second stage training"
+    )
+    parser.add_argument(
+        "--cuda_num", type=str,
+    )
     args = parser.parse_args()
+    os.environ["CUDA_VISIBLE_DEVICES"] = args.cuda_num
+    os.environ["WANDB_DIR"] = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/"
 
     TrainingUtils.set_seeds(args.seed)
     _, model_id = TrainingUtils.get_model_ids(args)
+    # print(model_id) #ppo_HalfCheetah-v5_1111_comparative_1111
+    if args.prune_percent is not None and args.prune_percent > 0:
+        model_id = model_id + "_{}_{}perc_".format(args.metric, int(args.prune_percent * 100))
+        model_id = model_id + "pruned_from_highest" if args.prune_from_highest else model_id + "pruned_from_lowest"
+    if args.initial_epochs is not None:
+        assert args.initial_epochs is not None, "Initial epochs are required for two-stage training"
+        model_id = model_id + f"_initial{args.initial_epochs}"
+    if args.l2_weight is not None:
+        # Remove decimal point from l2_weight (e.g., 0.01 -> 001, 0.001 -> 0001)
+        l2_str = str(args.l2_weight).replace('.', '')
+        model_id = model_id + f"_l2{l2_str}"
+    if args.metric == 'sec_pred_margin':
+        seed_suffix = "same_seed" if args.use_same_seed_for_second_stage else "diff_seed"
+        model_id = model_id + f"_sec_{seed_suffix}"
+
     reward_model_path = (
         os.path.join(args.reward_model_folder, f"{model_id}.ckpt")
         if args.feedback_type != "baseline"
         else None
     )
+
+    if not os.path.exists(reward_model_path):
+        print(f"Reward model not found at {reward_model_path}. Stopped training.")
+        return
+    
+    # Check if trained agent already exists for any run with matching model_id
+    # The save path pattern is: args.save_folder/RL_{model_id}/{algorithm}/{env_name}_{run_id}/{env_name}.zip
+    log_path = os.path.join(args.save_folder, f"RL_{model_id}", args.algorithm)
+    print(f"Checking for existing trained agent at: {log_path}")
+    if os.path.exists(log_path):
+        # Find all matching run folders
+        matching_runs = glob.glob(os.path.join(log_path, f"{args.environment}_[0-9]*"))
+        if matching_runs:
+            # Check if any of these runs finished successfully
+            for run_path in matching_runs:
+                model_file = os.path.join(run_path, f"{args.environment}.zip")
+                completion_marker = os.path.join(run_path, "TRAINING_COMPLETED")
+                if os.path.isfile(model_file) or os.path.isfile(completion_marker):
+                    print(f"Trained agent already exists at {run_path}. Skipping training.")
+                    print(f"Model ID: {model_id}")
+                    print(f"Parameters: seed={args.seed}, metric={args.metric}, prune_percent={args.prune_percent}, prune_from_highest={args.prune_from_highest}")
+                    return
 
     TrainingUtils.setup_wandb_logging(
         f"RL_{model_id}", args, wandb_project_name=args.wandb_project_name
@@ -134,10 +250,17 @@ def main():
         if "ALE/" in args.environment or "procgen" in args.environment
         else LightningNetwork
     )
+    
+    if args.l2_weight is not None:
+        architecture_cls = LightningNetworkWithL2LastLayer
 
-    # we initialize just for the action space, there should be a more elegant way
-    # to initialize the CustomRewardFn in the Exp. Manager
-    action_space = gym.make(args.environment).action_space
+    # Initialize env only to get the action space (supports custom envs like Metaworld)
+    tmp_env = TrainingUtils.setup_environment(args.environment, args.seed, save_reset_wrapper=False)
+    action_space = tmp_env.action_space
+    try:
+        tmp_env.close()
+    except Exception:
+        pass
     action_is_discrete = isinstance(action_space, gym.spaces.Discrete)
     action_dim = numpy.prod(action_space.shape) if not action_is_discrete else action_space.n
 
@@ -145,7 +268,7 @@ def main():
         args,
         args.algorithm,
         args.environment,
-        os.path.join("agents", f"RL_{model_id}"),
+        os.path.join(args.save_folder, f"RL_{model_id}"),
         tensorboard_log=f"runs/RL_{model_id}",
         seed=args.seed,
         log_interval=-1,
@@ -155,6 +278,7 @@ def main():
                 reward_model_path=reward_model_path,
                 action_is_discrete=action_is_discrete,
                 action_dim=action_dim,
+                environment_name=args.environment,
                 device=TrainingUtils.get_device(),
             )
             if args.feedback_type != "baseline"
@@ -167,6 +291,31 @@ def main():
     if results is not None:
         model, saved_hyperparams = results
         if model is not None:
+            # Add callback to log predicted reward if using custom reward function
+            if args.feedback_type != "baseline" and model.env is not None:
+                # Find the RewardVecEnvWrapper in the environment chain
+                from imitation.rewards.reward_wrapper import RewardVecEnvWrapper
+                env = model.env
+                reward_wrapper = None
+                while env is not None:
+                    if isinstance(env, RewardVecEnvWrapper):
+                        reward_wrapper = env
+                        break
+                    if hasattr(env, 'venv'):
+                        env = env.venv
+                    else:
+                        break
+                
+                if reward_wrapper is not None:
+                    # Create and add callback to log predicted rewards
+                    predicted_reward_callback = PredictedRewardCallback(
+                        reward_wrapper.episode_rewards
+                    )
+                    predicted_reward_callback.init_callback(model)
+                    # Add to the callbacks list (callbacks are created in setup_experiment)
+                    if hasattr(exp_manager, 'callbacks') and exp_manager.callbacks:
+                        exp_manager.callbacks.append(predicted_reward_callback)
+            
             exp_manager.learn(model)
             exp_manager.save_trained_model(model)
 

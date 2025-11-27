@@ -5,6 +5,7 @@ import numpy as np
 from ale_py import AtariEnv
 from gymnasium.envs.mujoco import MujocoEnv
 from minigrid.minigrid_env import MiniGridEnv
+import metaworld
 
 from multi_type_feedback.custom_save_reset_envs import CUSTOM_SAVE_RESET_WRAPPERS
 from train_baselines.wrappers import Gym3ToGymnasium
@@ -25,6 +26,22 @@ class SaveResetEnvWrapper(gym.Wrapper):
                 # Replace the unwrapped env with the custom save/load wrapper.
                 self.env = wrapper_ctor(self.env)
                 break
+    
+    def _is_metaworld_env(self):
+        """Check if the unwrapped environment is a metaworld environment."""
+        # Check through wrappers to find metaworld env
+        env = self.unwrapped
+        while True:
+            class_name = env.__class__.__name__
+            if hasattr(metaworld.envs, 'mujoco') and class_name.startswith('Sawyer'):
+                return True
+            if hasattr(env, 'unwrapped') and env.unwrapped is not env:
+                env = env.unwrapped
+            elif hasattr(env, 'env'):
+                env = env.env
+            else:
+                break
+        return False
 
     def save_state(self, observation=None):
         """
@@ -32,7 +49,27 @@ class SaveResetEnvWrapper(gym.Wrapper):
         For MuJoCo environments, use the env.sim.get_state() method.
         For MiniGrid environments, use copy.deepcopy() to save the state.
         """
-        if isinstance(self.unwrapped, MujocoEnv):
+        # Check for metaworld environment first
+        if self._is_metaworld_env():
+            # For metaworld environments wrapped in GymToGymnasium, get the actual env
+            env = self.unwrapped
+            while hasattr(env, 'env'):
+                env = env.env
+            # Metaworld uses mujoco_py, save sim state
+            try:
+                # For mujoco_py, use sim.data if available
+                if hasattr(env, 'sim') and hasattr(env.sim, 'data'):
+                    state = {
+                        "qpos": np.copy(env.sim.data.qpos),
+                        "qvel": np.copy(env.sim.data.qvel),
+                    }
+                else:
+                    # Try alternative access patterns
+                    state = {"qpos": np.array([]), "qvel": np.array([])}
+            except Exception as e:
+                # If all else fails, return empty state
+                state = {"qpos": np.array([]), "qvel": np.array([])}
+        elif isinstance(self.unwrapped, MujocoEnv):
             # MuJoCo environment
             state = {
                 "qpos": np.copy(self.unwrapped.data.qpos),
@@ -86,7 +123,26 @@ class SaveResetEnvWrapper(gym.Wrapper):
         state = state_and_obs["state"]
         self._elapsed_steps = state_and_obs.get("elapsed_steps", 0)
 
-        if isinstance(self.unwrapped, MujocoEnv):
+        # Check for metaworld environment first
+        if self._is_metaworld_env():
+            # For metaworld environments wrapped in GymToGymnasium, get the actual env
+            env = self.unwrapped
+            while hasattr(env, 'env'):
+                env = env.env
+            # Load state into mujoco sim
+            # Metaworld uses mujoco_py (old API), not the new mujoco API
+            try:
+                if hasattr(env, 'sim') and hasattr(env.sim, 'data'):
+                    # In mujoco_py, use sim.data
+                    if len(state["qpos"]) > 0 and len(state["qvel"]) > 0:
+                        env.sim.data.qpos[:] = state["qpos"]
+                        env.sim.data.qvel[:] = state["qvel"]
+                        if hasattr(env.sim, 'forward'):
+                            env.sim.forward()
+            except Exception as e:
+                # If loading fails, just continue
+                pass
+        elif isinstance(self.unwrapped, MujocoEnv):
             # MuJoCo environment
             self.unwrapped.set_state(state["qpos"], state["qval"])
         elif isinstance(self.unwrapped, AtariEnv):

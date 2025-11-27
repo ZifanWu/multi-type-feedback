@@ -101,6 +101,12 @@ class FeedbackDataset(Dataset):
             Tuple[NDArray, NDArray],
         ] = []
         self.preds: List[int] = []
+        self.gap_diffs: List[float] = []  # 存储 gap_diff 信息（如果存在）
+        self.s_dists: List[float] = []  # 存储比较对的观测距离（comparative 专用）
+        self.predicted_margins: List[float] = []  # 存储预测的margin（用于第二轮pruning）
+        # Store original preferences and opt_gaps for computing signed gap_diff
+        self.original_preferences: List[Tuple] = []  # Store original preference tuples (seg_a_idx, seg_b_idx, pred, ...)
+        self.original_opt_gaps: List[float] = []  # Store original opt_gaps from feedback_data
 
         if not feedback_data:
             self.targets = torch.empty((0, segment_len if segment_len else 1))
@@ -135,6 +141,8 @@ class FeedbackDataset(Dataset):
                     upp=9,
                 )
         elif feedback_type == "comparative":
+            # Store original opt_gaps for computing signed gap_diff
+            self.original_opt_gaps = feedback_data["opt_gaps"].copy()
 
             rews_min, rews_max = np.min(
                 [e * -1 for e in feedback_data["opt_gaps"]]
@@ -143,6 +151,8 @@ class FeedbackDataset(Dataset):
 
             flipped = 0
             for comp in feedback_data["preferences"]:
+                # Store original preference tuple
+                self.original_preferences.append(comp)
                 # seg 1
                 obs = torch.vstack(
                     [
@@ -214,9 +224,33 @@ class FeedbackDataset(Dataset):
                         self.targets.append(((obs2, actions2), (obs, actions)))
                         flipped += 1
                     self.preds.append(comp[2])
+                    # 保存 gap_diff（如果存在）
+                    if len(comp) > 3:
+                        self.gap_diffs.append(comp[3])
+                    else:
+                        self.gap_diffs.append(None)
+                    # 计算并保存两条观测序列之间的平均欧几里得距离（逐时间步）
+                    try:
+                        # obs, obs2: (segment_len, obs_dim)
+                        s_dist = torch.norm(obs - obs2, dim=1).mean().item()
+                    except Exception:
+                        # 回退到整体扁平化距离
+                        s_dist = torch.norm(obs.flatten() - obs2.flatten()).item()
+                    self.s_dists.append(s_dist)
                 else:
                     self.targets.append(((obs, actions), (obs2, actions2)))
                     self.preds.append(comp[2])
+                    # 保存 gap_diff（如果存在）
+                    if len(comp) > 3:
+                        self.gap_diffs.append(comp[3])
+                    else:
+                        self.gap_diffs.append(None)
+                    # 计算并保存两条观测序列之间的平均欧几里得距离（逐时间步）
+                    try:
+                        s_dist = torch.norm(obs - obs2, dim=1).mean().item()
+                    except Exception:
+                        s_dist = torch.norm(obs.flatten() - obs2.flatten()).item()
+                    self.s_dists.append(s_dist)
 
         elif feedback_type == "demonstrative":
 
@@ -475,6 +509,14 @@ class FeedbackDataset(Dataset):
 
             self.targets = [self.targets[i] for i in indices]
             self.preds = [self.preds[i] for i in indices]
+            # Also update original_preferences if it exists
+            if hasattr(self, 'original_preferences') and len(self.original_preferences) == len(self.targets):
+                self.original_preferences = [self.original_preferences[i] for i in indices]
+            # Also update gap_diffs, s_dists if they exist
+            if hasattr(self, 'gap_diffs') and len(self.gap_diffs) > 0:
+                self.gap_diffs = [self.gap_diffs[i] for i in indices]
+            if hasattr(self, 's_dists') and len(self.s_dists) > 0:
+                self.s_dists = [self.s_dists[i] for i in indices]
 
     def __len__(self):
         """Return size of dataset."""
@@ -482,7 +524,16 @@ class FeedbackDataset(Dataset):
 
     def __getitem__(self, index):
         """Return item with given index."""
+        # 总是返回二元组，以保持兼容性
+        # gap_diffs 可以通过 dataset.gap_diffs[index] 单独访问
         return self.targets[index], self.preds[index]
+    
+    def add_predicted_margins(self, margins: List[float]):
+        """
+        Add predicted margins to the dataset.
+        This is called after initial training to add model predictions.
+        """
+        self.predicted_margins = margins
 
 
 class LoadFeedbackDataset(FeedbackDataset):

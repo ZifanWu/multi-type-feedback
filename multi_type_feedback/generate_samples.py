@@ -77,7 +77,7 @@ def generate_samples(
     expert_models: List[Union[PPO, SAC]],
     environment: gym.Env,
     environment_name: str = "HalfCheetah-v5",
-    checkpoints_path: str = "gt_agents",
+    checkpoints_path: str = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents",
     total_steps_factor: int = 5,
     n_samples: int = 1000,
     segment_len: int = 50,
@@ -257,7 +257,7 @@ def main():
     parser.add_argument(
         "--expert-model-base-path",
         type=str,
-        default="gt_agents",
+        default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents",
         help="Expert model base path",
     )
     parser.add_argument(

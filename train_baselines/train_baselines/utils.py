@@ -36,7 +36,7 @@ from stable_baselines3.common.vec_env import (
 # For custom activation fn
 from torch import nn as nn
 
-from train_baselines.wrappers import MetaWorldMonitor
+from train_baselines.wrappers import MetaWorldMonitor, GymToGymnasium
 
 ALGOS: Dict[str, Type[BaseAlgorithm]] = {
     "a2c": A2C,
@@ -536,6 +536,9 @@ def ppo_make_metaworld_env(env_id, seed):
     env._set_task_called = True
     env.seed(seed)
 
+    # Wrap with GymToGymnasium to convert old gym API to gymnasium API
+    env = GymToGymnasium(env)
+    
     return TimeLimit(env, 500)
 
 

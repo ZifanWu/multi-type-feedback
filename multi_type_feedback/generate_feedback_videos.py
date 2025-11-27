@@ -373,7 +373,7 @@ def main():
         / args.save_folder
         / f"{feedback_id}_{args.seed}.pkl"
     )
-    checkpoints_path = "../main/gt_agents"
+    checkpoints_path = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents"
 
     # load "ensemble" of expert agents
     env_name = (

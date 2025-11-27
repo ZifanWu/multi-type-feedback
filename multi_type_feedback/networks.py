@@ -34,12 +34,22 @@ def calculate_mle_loss(network: LightningModule, batch: Tensor):
 
 
 def calculate_pairwise_loss(network: LightningModule, batch: Tensor):
-    """Calculate the maximum likelihood loss for the better trajectory."""
-    (
-        pair_obs,
-        pair_actions,
-    ), preferred_indices = batch  # preferred_indices: (batch_size,)
-
+    """Calculate the maximum likelihood loss for the better trajectory.
+    
+    Batch format after PyTorch collate:
+    - batch[0] = (pair_obs, pair_actions)  # tuple of tuples
+    - batch[1] = preferred_indices  # tensor
+    """
+    
+    # Try to unpack batch
+    try:
+        # Standard format: ((pair_obs, pair_actions), preferred_indices)
+        (pair_obs, pair_actions), preferred_indices = batch
+    except ValueError as e:
+        print(f"Failed to unpack: {e}")
+        print(f"Batch structure: {batch}")
+        raise
+    
     # Unpack observations and actions for both trajectories
     obs1, obs2 = pair_obs[0], pair_actions[0]
     actions1, actions2 = pair_obs[1], pair_actions[1]
@@ -154,7 +164,14 @@ class LightningNetwork(LightningModule):
 
                 layer.bias.data.zero_()
 
-        self.save_hyperparameters()
+        # Save only serializable hyperparameters (exclude spaces/callables)
+        self.save_hyperparameters({
+            "layer_num": layer_num,
+            "output_dim": output_dim,
+            "hidden_dim": hidden_dim,
+            "learning_rate": learning_rate,
+            "ensemble_count": ensemble_count,
+        })
 
     def forward(self, observations: Tensor, actions: Tensor):
         """Do a forward pass through the neural network (inference)."""
@@ -202,6 +219,76 @@ class LightningNetwork(LightningModule):
         """Configure optimizer to optimize the neural network."""
         optimizer = torch.optim.AdamW(self.parameters(), lr=self.learning_rate)
         return optimizer
+
+
+class LightningNetworkWithL2LastLayer(LightningNetwork):
+    """Neural network to model the RL agent's reward using Pytorch Lightning,
+    with L2 regularization on the last linear layer."""
+
+    def __init__(
+        self,
+        input_spaces: Tuple[gym.spaces.Space, gym.spaces.Space],
+        layer_num: int,
+        output_dim: int,
+        hidden_dim: int,
+        action_hidden_dim: int,  # not used here
+        loss_function: Callable[[LightningModule, Tensor], Tensor],
+        learning_rate: float,
+        cnn_channels: list[int] = None,  # not used, just for compatability
+        activation_function: Type[nn.Module] = nn.ReLU,
+        last_activation: Union[Type[nn.Module], None] = None,
+        ensemble_count: int = 0,
+        l2_reg_weight: float = 0.01,
+    ):
+        super().__init__(
+            input_spaces=input_spaces,
+            layer_num=layer_num,
+            output_dim=output_dim,
+            hidden_dim=hidden_dim,
+            action_hidden_dim=action_hidden_dim,
+            loss_function=loss_function,
+            learning_rate=learning_rate,
+            cnn_channels=cnn_channels,
+            activation_function=activation_function,
+            last_activation=last_activation,
+            ensemble_count=ensemble_count,
+        )
+        
+        self.l2_reg_weight = l2_reg_weight
+        
+        # Find the last linear layer
+        self.last_linear_layer = None
+        for module in reversed(list(self.network.modules())):
+            if isinstance(module, nn.Linear):
+                self.last_linear_layer = module
+                break
+        
+        if self.last_linear_layer is None:
+            raise ValueError("No linear layer found in the network")
+        
+        # Update hyperparameters
+        self.save_hyperparameters({
+            "layer_num": layer_num,
+            "output_dim": output_dim,
+            "hidden_dim": hidden_dim,
+            "learning_rate": learning_rate,
+            "ensemble_count": ensemble_count,
+            "l2_reg_weight": l2_reg_weight,
+        })
+
+    def training_step(self, batch: Tensor):
+        """Compute the loss for training with L2 regularization on the last layer."""
+        loss = self.loss_function(self, batch)
+        
+        # Add L2 regularization for the last linear layer
+        l2_reg = self.l2_reg_weight * torch.sum(self.last_linear_layer.weight ** 2)
+        total_loss = loss + l2_reg
+        
+        self.log("train_loss", loss, on_epoch=True, prog_bar=True)
+        self.log("train_l2_reg", l2_reg, on_epoch=True)
+        self.log("train_total_loss", total_loss, on_epoch=True)
+
+        return total_loss
 
 
 class LightningCnnNetwork(LightningModule):
@@ -253,7 +340,15 @@ class LightningCnnNetwork(LightningModule):
             output_dim,
         )
 
-        self.save_hyperparameters()
+        # Save only serializable hyperparameters (exclude spaces/callables/tensors)
+        self.save_hyperparameters({
+            "layer_num": layer_num,
+            "output_dim": output_dim,
+            "action_hidden_dim": action_hidden_dim,
+            "learning_rate": learning_rate,
+            "cnn_channels": list(cnn_channels) if isinstance(cnn_channels, (list, tuple)) else cnn_channels,
+            "ensemble_count": ensemble_count,
+        })
 
     def conv_layer(self, in_channels, out_channels):
         return nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1)

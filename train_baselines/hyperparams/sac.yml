@@ -196,6 +196,7 @@ HalfCheetah-v5: &mujoco-defaults
 
 Ant-v5:
   <<: *mujoco-defaults
+  n_timesteps: !!float 1e6
 
 Hopper-v5:
   <<: *mujoco-defaults

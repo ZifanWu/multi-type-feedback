@@ -247,31 +247,118 @@ def equal_width_binning_with_indices(data, num_bins):
     return bin_indices, bins
 
 
-def get_preference_pairs(segments, opt_gaps, n_feedback, tolerance=0.25):
-    all_pairs = list(enumerate(itertools.combinations(range(len(segments)), 2)))
-    random.shuffle(all_pairs)
+def get_preference_pairs(segments, opt_gaps, n_feedback, tolerance=0.25, comparison_density="dense", bt_preference=False):
+    """
+    Generate preference pairs between segments.
+    
+    Args:
+        segments: List of segments
+        opt_gaps: List of optimality gaps for each segment
+        n_feedback: Number of preference pairs to generate
+        tolerance: Minimum difference threshold for creating preferences
+        comparison_density: "dense" for all-to-all comparison or "sparse" for disjoint pairs
+        
+    Returns:
+        preferences: List of preference tuples (seg_a_idx, seg_b_idx, preference, gap_diff)
+    """
+    if comparison_density == "sparse":
+        # Sparse mode: select non-overlapping pairs where each segment is used at most once
+        n_segments = len(segments)
+        if n_segments < 2:
+            raise ValueError(f"Need at least 2 segments, got {n_segments}")
 
-    preferences = []
-    sampled_indices = []
-
-    for idx, (a, b) in all_pairs:
-        gap_diff = opt_gaps[a] - opt_gaps[b]
-        if abs(gap_diff) > tolerance:
-            if gap_diff > 0:
-                preferences.append((a, b, 1))
+        if n_feedback > n_segments // 2:
+            raise ValueError(
+                f"Cannot generate {n_feedback} disjoint pairs from only {n_segments} segments. "
+                f"Maximum possible pairs: {n_segments // 2}"
+            )
+        
+        # Create all possible pairs with their gap differences
+        all_pairs = []
+        for a, b in itertools.combinations(range(n_segments), 2):
+            gap_diff = opt_gaps[a] - opt_gaps[b]
+            all_pairs.append((a, b, gap_diff))
+        
+        # Shuffle for randomization
+        random.shuffle(all_pairs)
+        
+        preferences = []
+        used_segments = set()
+        
+        for a, b, gap_diff in all_pairs:
+            # Skip if either segment is already used
+            if a in used_segments or b in used_segments:
+                continue
+            
+            if bt_preference:
+                if gap_diff < 0: # winner is the one with the smaller gap
+                    w, l = a, b
+                else:
+                    w, l = b, a
+                p = np.exp(-opt_gaps[w]) / (np.exp(-opt_gaps[w]) + np.exp(-opt_gaps[l]))
+                if random.random() < p:
+                    preferences.append((l, w, 1, abs(gap_diff)))
+                else:
+                    preferences.append((w, l, 1, abs(gap_diff)))
             else:
-                preferences.append((b, a, 1))
-            sampled_indices.append(idx)
+                # Add pair regardless of tolerance to ensure we get n_feedback pairs
+                # But we still respect the preference direction based on gap_diff
+                if gap_diff > 0:
+                    preferences.append((a, b, 1, gap_diff))
+                else:
+                    preferences.append((b, a, 1, -gap_diff))
+            
+            used_segments.add(a)
+            used_segments.add(b)
+            
+            if len(preferences) == n_feedback:
+                break
+        
+        if len(preferences) < n_feedback:
+            raise ValueError(
+                f"Could only generate {len(preferences)} disjoint preference pairs from {n_segments} segments. "
+                f"Need at least {2 * n_feedback} segments to generate {n_feedback} disjoint pairs."
+            )
+        
+        return preferences
+    
+    else:  # dense mode (default)
+        all_pairs = list(enumerate(itertools.combinations(range(len(segments)), 2)))
+        random.shuffle(all_pairs)
+
+        preferences = []
+
+        for idx, (a, b) in all_pairs:
+            gap_diff = opt_gaps[a] - opt_gaps[b]
+            if bt_preference:
+                if gap_diff < 0: # winner is the one with the smaller gap
+                    w, l = a, b
+                else:
+                    w, l = b, a
+                p = np.exp(-opt_gaps[w]) / (np.exp(-opt_gaps[w]) + np.exp(-opt_gaps[l]))
+                if random.random() < p:
+                    preferences.append((l, w, 1, abs(gap_diff)))
+                else:
+                    preferences.append((w, l, 1, abs(gap_diff)))
+                if len(preferences) == n_feedback:
+                    break
+            else:
+                if abs(gap_diff) > tolerance:
+                    # Store absolute value of gap_diff to ensure non-negative
+                    if gap_diff > 0:
+                        preferences.append((a, b, 1, abs(gap_diff)))
+                    else:
+                        preferences.append((b, a, 1, abs(gap_diff)))
 
             if len(preferences) == n_feedback:
                 break
 
-    if len(preferences) < n_feedback:
-        raise ValueError(
-            f"Could only generate {len(preferences)} preferences with the given tolerance. Increase the number of segments, decrease the tolerance, or decrease n_feedback."
-        )
+        if len(preferences) < n_feedback:
+            raise ValueError(
+                f"Could only generate {len(preferences)} preferences with the given tolerance. Increase the number of segments, decrease the tolerance, or decrease n_feedback."
+            )
 
-    return preferences
+        return preferences
 
 
 def get_preference_pairs_descript(clusters, rews, n_feedback, tolerance=0.01):
@@ -279,7 +366,6 @@ def get_preference_pairs_descript(clusters, rews, n_feedback, tolerance=0.01):
     random.shuffle(all_pairs)
 
     preferences = []
-    sampled_indices = []
 
     for idx, (a, b) in all_pairs:
         rew_diff = rews[a] - rews[b]
@@ -288,7 +374,6 @@ def get_preference_pairs_descript(clusters, rews, n_feedback, tolerance=0.01):
                 preferences.append((a, b, 1))
             else:
                 preferences.append((b, a, 1))
-            sampled_indices.append(idx)
 
             if len(preferences) == n_feedback:
                 break
@@ -333,7 +418,7 @@ def generate_feedback(
     expert_models: List[Union[PPO, SAC]],
     environment: gym.Env,
     environment_name: str = "HalfCheetah-v5",
-    checkpoints_path: str = "gt_agents",
+    checkpoints_path: str = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents",
     total_steps_factor: int = 50,
     n_feedback: int = 100,
     segment_len: int = 50,
@@ -343,6 +428,8 @@ def generate_feedback(
     device: str = "cuda",
     action_one_hot: bool = False,
     binning_type: str = "width",
+    comparison_density: str = "dense",
+    bt_preference: bool = False,
 ) -> dict:
     """Generate agent's observations and feedback in the training environment."""
     feedback_id = f"{algorithm}_{environment_name.replace('/', '-')}"
@@ -368,15 +455,70 @@ def generate_feedback(
         if re.search(r"rl_model_.*\.zip", file)
     ] or [f"{environment_name}.zip"]
 
+    # Extract step numbers from checkpoint filenames
+    def extract_step_number(filename: str) -> int:
+        # Pattern: "rl_model_<number>_steps.zip"
+        # Extract the number before "_steps"
+        match = re.search(r"(\d+)_steps", filename)
+        if match:
+            return int(match.group(1))
+        return 0  # fallback for random or other files
+
+    # Sort checkpoint files by step number
+    sorted_checkpoint_files = sorted(
+        checkpoint_files, key=lambda x: extract_step_number(x)
+    )
+    
+    # Get step numbers from all checkpoints
+    step_numbers = [extract_step_number(f) for f in sorted_checkpoint_files]
+    
+    # If we have checkpoints with step numbers, uniformly select them by step value
+    if len(step_numbers) > 0 and max(step_numbers) > 0:
+        # Determine max step and calculate target steps for uniform distribution
+        max_step = max(step_numbers)
+        num_checkpoints_to_select = min(len(sorted_checkpoint_files), 20)  # Limit to reasonable number
+        
+        # Calculate target step numbers for uniform distribution
+        # e.g., for 1M steps and 10 checkpoints: 100k, 200k, ..., 1M
+        if num_checkpoints_to_select > 1:
+            target_step_numbers = [
+                max_step * (i + 1) // num_checkpoints_to_select 
+                for i in range(num_checkpoints_to_select)
+            ]
+        else:
+            target_step_numbers = [max_step]
+        
+        # Find closest checkpoint for each target step
+        selected_indices = []
+        for target_step in target_step_numbers:
+            closest_idx = min(
+                range(len(step_numbers)), 
+                key=lambda i: abs(step_numbers[i] - target_step)
+            )
+            selected_indices.append(closest_idx)
+        
+        # Remove duplicates while preserving order
+        selected_indices = sorted(list(dict.fromkeys(selected_indices)))
+        selected_checkpoint_files = [sorted_checkpoint_files[i] for i in selected_indices]
+    else:
+        # Fallback to all files if no valid step numbers
+        selected_checkpoint_files = sorted_checkpoint_files
+
     total_steps = n_feedback * total_steps_factor
-    num_checkpoints = len(checkpoint_files) + 1
+    num_checkpoints = len(selected_checkpoint_files) + 1  # +1 for "random"
     steps_per_checkpoint = total_steps // num_checkpoints
-    feedback_per_checkpoint = target_n_feedback // num_checkpoints
+    feedback_per_checkpoint = target_n_feedback // num_checkpoints if num_checkpoints > 0 else target_n_feedback
     gamma = expert_models[0][0].gamma
 
-    checkpoint_files = ["random"] + sorted(
-        checkpoint_files, key=lambda x: int(re.search(r"\d+", x).group())
-    )
+    checkpoint_files = ["random"] + selected_checkpoint_files
+    
+    print(f"Selected checkpoints (uniformly distributed by steps):")
+    for i, file in enumerate(checkpoint_files):
+        if file != "random":
+            step = extract_step_number(file)
+            print(f"  Checkpoint {i}: {file} ({step} steps)")
+        else:
+            print(f"  Checkpoint {i}: {file}")
 
     if action_one_hot:
         one_hot_dim = environment.action_space.n  # only works for discrete spaces
@@ -401,9 +543,22 @@ def generate_feedback(
     state_copies = []
     for model_file in checkpoint_files:
         feedback = []
-        fb_indices = random.sample(
-            range(steps_per_checkpoint - segment_len + 1), k=feedback_per_checkpoint + 1
-        )
+        # Uniformly distribute indices instead of random sampling
+        range_size = steps_per_checkpoint - segment_len + 1
+        num_indices = feedback_per_checkpoint + 1
+        
+        if num_indices == 1:
+            fb_indices = [0]
+        elif num_indices >= range_size:
+            fb_indices = list(range(range_size))
+        else:
+            # Uniformly sample: e.g., for range_size=1000 and num_indices=10
+            # Get indices at 0, 111, 222, ..., 888, 999
+            fb_indices = [
+                int(range_size * (i + 1) / num_indices) 
+                for i in range(num_indices)
+            ]
+        
         final_segment_indices = sorted(set(fb_indices))
 
         if model_file != "random":
@@ -577,9 +732,9 @@ def generate_feedback(
     opt_gaps = [opt_gaps[i] for i in selected_indices]
 
     # now we can sample the pairs after we have pruned segments
-    tolerance = np.std(opt_gaps) / 10.0
+    tolerance = 0 #np.std(opt_gaps) / 10.0 # TODO: 
     preferences = get_preference_pairs(
-        segments, opt_gaps, n_feedback, tolerance=tolerance
+        segments, opt_gaps, n_feedback, tolerance=tolerance, comparison_density=comparison_density, bt_preference=bt_preference
     )
 
     print("[INFO] Successfully generated comparative feedback")
@@ -649,10 +804,11 @@ def main():
         "--min-segment-len", type=int, default=None, help="Minimum segment length"
     )
     parser.add_argument(
-        "--oversampling_factor", type=float, default=1.5, help="Oversampling factor"
+        "--oversampling_factor", type=float, default=1.5, 
+        help="Oversampling factor (cannot be less than 2.0 when comparison-density is sparse)"
     )
     parser.add_argument(
-        "--save-folder", type=str, default="feedback", help="Save folder"
+        "--save-folder", type=str, default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/bt_feedback", help="Save folder"
     )
     parser.add_argument(
         "--top-n-models", type=int, default=3, help="Top N models to use"
@@ -660,16 +816,37 @@ def main():
     parser.add_argument(
         "--expert-model-base-path",
         type=str,
-        default="gt_agents",
+        default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents",
         help="Expert model base path",
     )
+    parser.add_argument(
+        "--comparison-density", type=str, default="dense", 
+        choices=["dense", "sparse"],
+        help="Comparison density: 'dense' for all-to-all comparison, 'sparse' for disjoint pairs"
+    )
+    parser.add_argument(
+        "--bt-preference", action="store_true", default=False, help="Use BT preference"
+    )
+    parser.add_argument(
+        "--cuda_num", type=str,
+    )
     args = parser.parse_args()
+    os.environ["CUDA_VISIBLE_DEVICES"] = args.cuda_num
+    
+    if args.n_feedback != 10000:
+        new_folder = Path(args.save_folder) / str(args.n_feedback)
+        new_folder.mkdir(parents=True, exist_ok=True)
+        args.save_folder = str(new_folder)
 
     TrainingUtils.set_seeds(args.seed)
     device = TrainingUtils.get_device()
 
     feedback_id, _ = TrainingUtils.get_model_ids(args)
     feedback_path = Path(args.save_folder) / f"{feedback_id}.pkl"
+
+    if os.path.exists(feedback_path):
+        print(f"Feedback already exists at {feedback_path}")
+        return
 
     environment = TrainingUtils.setup_environment(args.environment, args.seed)
 
@@ -710,6 +887,8 @@ def main():
         algorithm=args.algorithm,
         device=device,
         action_one_hot=isinstance(environment.action_space, gym.spaces.Discrete),
+        comparison_density=args.comparison_density,
+        bt_preference=args.bt_preference,
     )
 
     feedback_path.parent.mkdir(parents=True, exist_ok=True)

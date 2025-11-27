@@ -4,7 +4,8 @@ import os
 import time
 from typing import Any, ClassVar, Dict, List, Optional, SupportsFloat, Tuple, Union
 
-import gymnasium as gym
+import gym
+import gymnasium
 import numpy as np
 from gym3.interop import _vt2space
 from gym3.types import multimap
@@ -16,13 +17,13 @@ from sb3_contrib.common.wrappers import (
 from stable_baselines3.common.type_aliases import GymObs, GymResetReturn, GymStepReturn
 
 
-class TruncatedOnSuccessWrapper(gym.Wrapper):
+class TruncatedOnSuccessWrapper(gymnasium.Wrapper):
     """
     Reset on success and offsets the reward.
     Useful for GoalEnv.
     """
 
-    def __init__(self, env: gym.Env, reward_offset: float = 0.0, n_successes: int = 1):
+    def __init__(self, env: gymnasium.Env, reward_offset: float = 0.0, n_successes: int = 1):
         super().__init__(env)
         self.reward_offset = reward_offset
         self.n_successes = n_successes
@@ -51,7 +52,7 @@ class TruncatedOnSuccessWrapper(gym.Wrapper):
         return reward + self.reward_offset
 
 
-class ActionNoiseWrapper(gym.Wrapper[ObsType, np.ndarray, ObsType, np.ndarray]):
+class ActionNoiseWrapper(gymnasium.Wrapper[ObsType, np.ndarray, ObsType, np.ndarray]):
     """
     Add gaussian noise to the action (without telling the agent),
     to test the robustness of the control.
@@ -60,7 +61,7 @@ class ActionNoiseWrapper(gym.Wrapper[ObsType, np.ndarray, ObsType, np.ndarray]):
     :param noise_std: Standard deviation of the noise
     """
 
-    def __init__(self, env: gym.Env, noise_std: float = 0.1):
+    def __init__(self, env: gymnasium.Env, noise_std: float = 0.1):
         super().__init__(env)
         self.noise_std = noise_std
 
@@ -77,7 +78,7 @@ class ActionNoiseWrapper(gym.Wrapper[ObsType, np.ndarray, ObsType, np.ndarray]):
         return self.env.step(noisy_action)
 
 
-class ActionSmoothingWrapper(gym.Wrapper):
+class ActionSmoothingWrapper(gymnasium.Wrapper):
     """
     Smooth the action using exponential moving average.
 
@@ -85,7 +86,7 @@ class ActionSmoothingWrapper(gym.Wrapper):
     :param smoothing_coef: Smoothing coefficient (0 no smoothing, 1 very smooth)
     """
 
-    def __init__(self, env: gym.Env, smoothing_coef: float = 0.0):
+    def __init__(self, env: gymnasium.Env, smoothing_coef: float = 0.0):
         super().__init__(env)
         self.smoothing_coef = smoothing_coef
         self.smoothed_action = None
@@ -112,7 +113,7 @@ class ActionSmoothingWrapper(gym.Wrapper):
         return self.env.step(self.smoothed_action)
 
 
-class DelayedRewardWrapper(gym.Wrapper):
+class DelayedRewardWrapper(gymnasium.Wrapper):
     """
     Delay the reward by `delay` steps, it makes the task harder but more realistic.
     The reward is accumulated during those steps.
@@ -121,7 +122,7 @@ class DelayedRewardWrapper(gym.Wrapper):
     :param delay: Number of steps the reward should be delayed.
     """
 
-    def __init__(self, env: gym.Env, delay: int = 10):
+    def __init__(self, env: gymnasium.Env, delay: int = 10):
         super().__init__(env)
         self.delay = delay
         self.current_step = 0
@@ -149,7 +150,7 @@ class DelayedRewardWrapper(gym.Wrapper):
         return obs, reward, terminated, truncated, info
 
 
-class HistoryWrapper(gym.Wrapper[np.ndarray, np.ndarray, np.ndarray, np.ndarray]):
+class HistoryWrapper(gymnasium.Wrapper[np.ndarray, np.ndarray, np.ndarray, np.ndarray]):
     """
     Stack past observations and actions to give an history to the agent.
 
@@ -157,7 +158,7 @@ class HistoryWrapper(gym.Wrapper[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
     :param horizon: Number of steps to keep in the history.
     """
 
-    def __init__(self, env: gym.Env, horizon: int = 2):
+    def __init__(self, env: gymnasium.Env, horizon: int = 2):
         assert isinstance(env.observation_space, spaces.Box)
         assert isinstance(env.action_space, spaces.Box)
 
@@ -213,7 +214,7 @@ class HistoryWrapper(gym.Wrapper[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
         return self._create_obs_from_history(), reward, terminated, truncated, info
 
 
-class HistoryWrapperObsDict(gym.Wrapper):
+class HistoryWrapperObsDict(gymnasium.Wrapper):
     """
     History Wrapper for dict observation.
 
@@ -221,7 +222,7 @@ class HistoryWrapperObsDict(gym.Wrapper):
     :param horizon: Number of steps to keep in the history.
     """
 
-    def __init__(self, env: gym.Env, horizon: int = 2):
+    def __init__(self, env: gymnasium.Env, horizon: int = 2):
         assert isinstance(env.observation_space, spaces.Dict)
         assert isinstance(env.observation_space.spaces["observation"], spaces.Box)
         assert isinstance(env.action_space, spaces.Box)
@@ -292,7 +293,7 @@ class HistoryWrapperObsDict(gym.Wrapper):
         return obs_dict, reward, terminated, truncated, info
 
 
-class FrameSkip(gym.Wrapper):
+class FrameSkip(gymnasium.Wrapper):
     """
     Return only every ``skip``-th frame (frameskipping)
 
@@ -300,7 +301,7 @@ class FrameSkip(gym.Wrapper):
     :param skip: number of ``skip``-th frame
     """
 
-    def __init__(self, env: gym.Env, skip: int = 4):
+    def __init__(self, env: gymnasium.Env, skip: int = 4):
         super().__init__(env)
         self._skip = skip
 
@@ -322,7 +323,7 @@ class FrameSkip(gym.Wrapper):
         return obs, total_reward, terminated, truncated, info
 
 
-class MaskVelocityWrapper(gym.ObservationWrapper):
+class MaskVelocityWrapper(gymnasium.ObservationWrapper):
     """
     Gym environment observation wrapper used to mask velocity terms in
     observations. The intention is the make the MDP partially observable.
@@ -341,7 +342,7 @@ class MaskVelocityWrapper(gym.ObservationWrapper):
         "LunarLanderContinuous-v2": np.array([2, 3, 5]),
     }
 
-    def __init__(self, env: gym.Env):
+    def __init__(self, env: gymnasium.Env):
         super().__init__(env)
 
         assert env.unwrapped.spec is not None
@@ -360,7 +361,7 @@ class MaskVelocityWrapper(gym.ObservationWrapper):
         return observation * self.mask
 
 
-class Gym3ToGymnasium(gym.Env):
+class Gym3ToGymnasium(gymnasium.Env):
     """
     Create a gym environment from a gym3 environment.
 
@@ -423,8 +424,112 @@ class Gym3ToGymnasium(gym.Env):
         return self
 
 
+class GymToGymnasium(gymnasium.Env):
+    """
+    Wrapper to convert old gym environments (with 'done' output) to gymnasium format
+    (with 'terminated' and 'truncated' outputs).
+    
+    This wrapper does NOT inherit from gym.Wrapper to avoid the type check.
+    
+    :param env: Old gym environment (returns done instead of terminated/truncated)
+    """
+
+    def __init__(self, env):
+        self.env = env
+        # Convert old gym spaces to gymnasium spaces
+        self.observation_space = self._convert_space(env.observation_space)
+        self.action_space = self._convert_space(env.action_space)
+        self.metadata = getattr(env, 'metadata', {})
+        self.render_mode = getattr(env, 'render_mode', None)
+        self.reward_range = getattr(env, 'reward_range', (-float('inf'), float('inf')))
+        self.spec = getattr(env, 'spec', None)
+    
+    def _convert_space(self, old_space):
+        """Convert old gym space to gymnasium space."""
+        from gymnasium import spaces as new_spaces
+        
+        # Check if it's already a gymnasium space
+        if isinstance(old_space, new_spaces.Space):
+            return old_space
+        
+        # Convert old gym Box to gymnasium Box
+        if isinstance(old_space, gym.spaces.Box):
+            return new_spaces.Box(
+                low=old_space.low,
+                high=old_space.high,
+                shape=old_space.shape,
+                dtype=old_space.dtype
+            )
+        
+        # Convert old gym Discrete to gymnasium Discrete
+        if isinstance(old_space, gym.spaces.Discrete):
+            return new_spaces.Discrete(old_space.n, start=old_space.start)
+        
+        # Convert old gym MultiDiscrete to gymnasium MultiDiscrete
+        if isinstance(old_space, gym.spaces.MultiDiscrete):
+            return new_spaces.MultiDiscrete(old_space.nvec)
+        
+        # Convert old gym MultiBinary to gymnasium MultiBinary
+        if isinstance(old_space, gym.spaces.MultiBinary):
+            return new_spaces.MultiBinary(old_space.n)
+        
+        # Convert old gym Dict to gymnasium Dict
+        if isinstance(old_space, gym.spaces.Dict):
+            return new_spaces.Dict({
+                k: self._convert_space(v) for k, v in old_space.spaces.items()
+            })
+        
+        # Convert old gym Tuple to gymnasium Tuple
+        if isinstance(old_space, gym.spaces.Tuple):
+            return new_spaces.Tuple([self._convert_space(s) for s in old_space.spaces])
+        
+        # If we can't convert, return as-is
+        return old_space
+        
+    def reset(self, seed=None, options=None):
+        """Reset the environment."""
+        result = self.env.reset()
+        if isinstance(result, tuple):
+            return result
+        else:
+            return result, {}
+            
+    def step(self, action):
+        """
+        Transform old gym step output (obs, reward, done, info) to gymnasium format
+        (obs, reward, terminated, truncated, info)
+        """
+        result = self.env.step(action)
+        
+        if len(result) == 4:
+            # Old gym format: (obs, reward, done, info)
+            obs, reward, done, info = result
+            # Convert done to terminated (assuming no truncation)
+            terminated = done
+            truncated = False
+            return obs, reward, terminated, truncated, info
+        elif len(result) == 5:
+            # Already gymnasium format
+            return result
+        else:
+            raise ValueError(f"Unexpected step return format: {len(result)} elements")
+    
+    def render(self):
+        """Render the environment."""
+        return self.env.render()
+        
+    def close(self):
+        """Close the environment."""
+        return self.env.close()
+    
+    @property
+    def unwrapped(self):
+        """Return the unwrapped environment."""
+        return self.env
+
+
 # Metaworld Wrapper
-class MetaWorldMonitor(gym.Wrapper):
+class MetaWorldMonitor(gymnasium.Wrapper):
     """
     A monitor wrapper for Gym environments, it is used to know the episode reward, length, time and other data.
 
@@ -440,13 +545,13 @@ class MetaWorldMonitor(gym.Wrapper):
 
     def __init__(
         self,
-        env: gym.Env,
+        env: gymnasium.Env,
         filename: Optional[str] = None,
         allow_early_resets: bool = True,
         reset_keywords: Tuple[str, ...] = (),
         info_keywords: Tuple[str, ...] = (),
     ):
-        super(MetaWorldMonitor, self).__init__(env=env)
+        super().__init__(env=env)
         self.t_start = time.time()
         if filename is None:
             self.file_handler = None

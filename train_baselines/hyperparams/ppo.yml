@@ -347,7 +347,7 @@ MiniGrid-ObstructedMaze-2Dlh-v0:
   n_timesteps: !!float 1e7 # Unsolved
 
 
-CarRacing-v2:
+CarRacing-v3:
   env_wrapper:
     - train_baselines.wrappers.FrameSkip:
         skip: 2
@@ -412,7 +412,6 @@ Swimmer-v5:
 
 # Tuned
 # 10 mujoco envs
-
 HalfCheetah-v5:
   normalize: true
   n_envs: 1
@@ -439,7 +438,7 @@ Ant-v5:
   normalize: true
   n_envs: 1
   policy: 'MlpPolicy'
-  n_timesteps: !!float 5e6
+  n_timesteps: !!float 1e6
   batch_size: 32
   n_steps: 512
   gamma: 0.98
@@ -455,7 +454,7 @@ Hopper-v5:
   normalize: true
   n_envs: 1
   policy: 'MlpPolicy'
-  n_timesteps: !!float 5e6
+  n_timesteps: !!float 1e6
   batch_size: 32
   n_steps: 512
   gamma: 0.999

@@ -16,7 +16,7 @@ yaml.add_multi_constructor(
 
 
 def collect_results(
-    model_base_path: str = "gt_agents",  # Updated default path
+    model_base_path: str = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents",  # Updated default path
     algorithms: List[str] = ["ppo", "sac"],
     output_dir: Optional[str] = None,
     full_param_df: bool = False,
@@ -162,7 +162,7 @@ def main():
         description="Collecting results from multiple algorithm runs",
     )
     parser.add_argument(
-        "--model-base-path", default="train_baselines/gt_agents"
+        "--model-base-path", default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents"
     )  # Updated default path
     parser.add_argument(
         "--algorithms",

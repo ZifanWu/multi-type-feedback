@@ -106,7 +106,7 @@ def train() -> None:
         "--log-folder",
         help="Log folder",
         type=str,
-        default="train_baselines/gt_agents",
+        default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/gt_agents",
     )
     parser.add_argument("--seed", help="Random generator seed", type=int, default=-1)
     parser.add_argument(
@@ -272,7 +272,13 @@ def train() -> None:
         help="Tags for wandb run, e.g.: -tags optimized pr-123",
     )
 
+    parser.add_argument(
+        "--cuda_num",
+        default='0', 
+        type=str,
+    )
     args = parser.parse_args()
+    # os.environ["CUDA_VISIBLE_DEVICES"] = args.cuda_num
 
     # Going through custom gym packages to let them register in the global registry
     for env_module in args.gym_packages:
