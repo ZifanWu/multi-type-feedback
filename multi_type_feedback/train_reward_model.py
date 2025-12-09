@@ -271,7 +271,7 @@ def train_reward_model(
         print("\n=== Computing predicted margins from first stage ===")
         # Use sec_pred_margin computation for both sec_pred_margin and sec_abs_pred_margin
         # The difference is only in how we use the values for pruning (absolute vs signed)
-        first_stage_margins = compute_predicted_margins(reward_model, dataset, device, metric='sec_pred_margin')
+        first_stage_margins = compute_predicted_margins(reward_model, dataset, device, metric=metric)
         dataset.add_predicted_margins(first_stage_margins)
         print(f"Computed {len(first_stage_margins)} predicted margins")
         
@@ -404,6 +404,7 @@ def train_reward_model(
             TrainingUtils.set_seeds(seed + 1)
         
         # Re-create model with same architecture
+        # model_class and model_kwargs should always be available now (set in main function)
         if model_class is not None and model_kwargs is not None:
             reward_model = model_class(**model_kwargs)
         else:
@@ -578,7 +579,7 @@ def train_reward_model(
         print("\n=== Logging second stage predicted margin distribution to wandb (on pruned dataset) ===")
         # Compute predicted margins from second stage model on pruned dataset
         # Use sec_pred_margin computation for both sec_pred_margin and sec_abs_pred_margin
-        second_stage_margins_pruned = compute_predicted_margins(reward_model, dataset, device, metric='sec_pred_margin')
+        second_stage_margins_pruned = compute_predicted_margins(reward_model, dataset, device, metric=metric)
         
         # Convert to numpy array for easier processing
         margins_array = np.array(second_stage_margins_pruned)
@@ -731,16 +732,17 @@ def train_reward_model(
         shutil.copy2(best_model_path, final_checkpoint_path)
         print(f"=== Saved final checkpoint to: {final_checkpoint_path} ===")
         # Load the best model to return
-        # For sec_pred_margin and sec_abs_pred_margin, model was re-initialized, so we can't use type(reward_model)
-        # Try loading from checkpoint, but if it fails (missing hyperparameters), return the trained model
+        # Try loading from checkpoint with model_class and model_kwargs if available
+        # This ensures proper loading even if checkpoint doesn't have all hyperparameters saved
         try:
-            if (metric == 'sec_pred_margin' or metric == 'sec_abs_pred_margin') and model_class is not None and model_kwargs is not None:
+            if model_class is not None and model_kwargs is not None:
                 # Try loading with model_class - Lightning should auto-load hyperparameters from checkpoint
                 # But if they're missing, pass model_kwargs as fallback
                 reward_model = model_class.load_from_checkpoint(best_model_path, **model_kwargs)
             else:
+                # Fallback: try loading without explicit kwargs (may fail if hyperparameters not saved)
                 reward_model = type(reward_model).load_from_checkpoint(best_model_path)
-        except (TypeError, AttributeError) as e:
+        except (TypeError, AttributeError, RuntimeError) as e:
             # If loading fails due to missing parameters, return the trained model directly
             print(f"Warning: Could not load checkpoint ({e}), returning trained model from memory")
             # reward_model is already the trained model, so we can just use it
@@ -911,37 +913,35 @@ def main():
               f"Q1={np.round(np.quantile(gap_diffs_array, 0.25))}, "
               f"Q3={np.round(np.quantile(gap_diffs_array, 0.75))}")
 
-    # Prepare model_class and model_kwargs for sec_pred_margin and sec_abs_pred_margin re-initialization
-    model_class = None
-    model_kwargs = None
-    if args.metric == 'sec_pred_margin' or args.metric == 'sec_abs_pred_margin':
-        if args.l2_weight is not None:
-            model_class = LightningNetworkWithL2LastLayer
-            model_kwargs = {
-                "input_spaces": (environment.observation_space, environment.action_space),
-                "hidden_dim": 256,
-                "action_hidden_dim": 16 if "procgen" in args.environment or "ALE" in args.environment else 32,
-                "layer_num": 3 if "procgen" in args.environment or "ALE" in args.environment else 6,
-                "cnn_channels": (16, 32, 32) if "procgen" in args.environment or "ALE" in args.environment else None,
-                "output_dim": 1,
-                "loss_function": calculate_single_reward_loss if args.feedback_type in ["evaluative", "descriptive"] else calculate_pairwise_loss,
-                "learning_rate": 1e-5,
-                "ensemble_count": args.n_ensemble,
-                "l2_reg_weight": args.l2_weight,
-            }
-        else:
-            model_class = LightningCnnNetwork if "procgen" in args.environment or "ALE" in args.environment else LightningNetwork
-            model_kwargs = {
-                "input_spaces": (environment.observation_space, environment.action_space),
-                "hidden_dim": 256,
-                "action_hidden_dim": 16 if "procgen" in args.environment or "ALE" in args.environment else 32,
-                "layer_num": 3 if "procgen" in args.environment or "ALE" in args.environment else 6,
-                "cnn_channels": (16, 32, 32) if "procgen" in args.environment or "ALE" in args.environment else None,
-                "output_dim": 1,
-                "loss_function": calculate_single_reward_loss if args.feedback_type in ["evaluative", "descriptive"] else calculate_pairwise_loss,
-                "learning_rate": 1e-5,
-                "ensemble_count": args.n_ensemble,
-            }
+    # Prepare model_class and model_kwargs for checkpoint loading and re-initialization
+    # Always prepare these for proper checkpoint loading, not just for sec_pred_margin/sec_abs_pred_margin
+    if args.l2_weight is not None:
+        model_class = LightningNetworkWithL2LastLayer
+        model_kwargs = {
+            "input_spaces": (environment.observation_space, environment.action_space),
+            "hidden_dim": 256,
+            "action_hidden_dim": 16 if "procgen" in args.environment or "ALE" in args.environment else 32,
+            "layer_num": 3 if "procgen" in args.environment or "ALE" in args.environment else 6,
+            "cnn_channels": (16, 32, 32) if "procgen" in args.environment or "ALE" in args.environment else None,
+            "output_dim": 1,
+            "loss_function": calculate_single_reward_loss if args.feedback_type in ["evaluative", "descriptive"] else calculate_pairwise_loss,
+            "learning_rate": 1e-5,
+            "ensemble_count": args.n_ensemble,
+            "l2_reg_weight": args.l2_weight,
+        }
+    else:
+        model_class = LightningCnnNetwork if "procgen" in args.environment or "ALE" in args.environment else LightningNetwork
+        model_kwargs = {
+            "input_spaces": (environment.observation_space, environment.action_space),
+            "hidden_dim": 256,
+            "action_hidden_dim": 16 if "procgen" in args.environment or "ALE" in args.environment else 32,
+            "layer_num": 3 if "procgen" in args.environment or "ALE" in args.environment else 6,
+            "cnn_channels": (16, 32, 32) if "procgen" in args.environment or "ALE" in args.environment else None,
+            "output_dim": 1,
+            "loss_function": calculate_single_reward_loss if args.feedback_type in ["evaluative", "descriptive"] else calculate_pairwise_loss,
+            "learning_rate": 1e-5,
+            "ensemble_count": args.n_ensemble,
+        }
     
     train_reward_model(
         reward_model,

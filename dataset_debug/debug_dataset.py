@@ -27,7 +27,11 @@ class DebugFeedbackDataset(FeedbackDataset):
     
     def corrupt_samples(self, corrupt_percent: float, seed: int = 0):
         """
-        Corrupt (flip) a percentage of samples by swapping traj1 and traj2.
+        Corrupt a percentage of samples by swapping traj1 and traj2
+        **without** changing the label.
+        
+        This makes the preference label inconsistent with the actual
+        ordering of trajectories, which is what we want for debugging.
         
         Args:
             corrupt_percent: Percentage of samples to corrupt (0.0 to 1.0)
@@ -49,14 +53,10 @@ class DebugFeedbackDataset(FeedbackDataset):
         
         # Corrupt selected samples
         for idx in indices_to_corrupt:
-            # Swap traj1 and traj2
+            # Swap traj1 and traj2, but DO NOT change the label.
+            # This intentionally makes the label incorrect for debugging.
             ((obs1, actions1), (obs2, actions2)) = self.targets[idx]
             self.targets[idx] = ((obs2, actions2), (obs1, actions1))
-            
-            # Flip the preference label
-            # pred == 0 means traj1 is better, pred == 1 means traj2 is better
-            # After swapping, we need to flip the label
-            self.preds[idx] = 1 - self.preds[idx]
             
             # Mark as corrupted
             self.is_corrupted[idx] = True
@@ -123,12 +123,9 @@ def corrupt_dataset(
         
         # Corrupt selected samples
         for idx in indices_to_corrupt:
-            # Swap traj1 and traj2
+            # Swap traj1 and traj2, but DO NOT change the label
             ((obs1, actions1), (obs2, actions2)) = debug_dataset.targets[idx]
             debug_dataset.targets[idx] = ((obs2, actions2), (obs1, actions1))
-            
-            # Flip the preference label
-            debug_dataset.preds[idx] = 1 - debug_dataset.preds[idx]
             
             # Mark as corrupted
             debug_dataset.is_corrupted[idx] = True

@@ -745,11 +745,13 @@ def compute_predicted_margins(model: LightningModule, dataset: Any, device: str 
     """
     Compute predicted margins for each comparison in the dataset.
     
+    For ensemble models (ensemble_count > 1), predictions are averaged across ensemble members.
+    
     Args:
-        model: Trained reward model
+        model: Trained reward model (can be ensemble model with ensemble_count > 1)
         dataset: Dataset containing comparison pairs
         device: Device to run inference on
-        metric: Metric type ('predicted_margin' or 'sec_pred_margin')
+        metric: Metric type ('predicted_margin', 'sec_pred_margin', or 'sec_abs_pred_margin')
     
     Returns:
         List of predicted margins for each comparison
@@ -757,6 +759,9 @@ def compute_predicted_margins(model: LightningModule, dataset: Any, device: str 
     margins = []
     model.eval()
     model = model.to(device)  # Move model to device
+    
+    # Check if model is an ensemble model
+    is_ensemble = hasattr(model, 'ensemble_count') and model.ensemble_count > 1
     
     with torch.no_grad():
         for i in range(len(dataset)):
@@ -772,25 +777,243 @@ def compute_predicted_margins(model: LightningModule, dataset: Any, device: str 
             actions2_batch = actions2.unsqueeze(0).to(device)
             
             # Get model predictions
-            rewards1 = model(obs1_batch, actions1_batch).sum(dim=1)
-            rewards2 = model(obs2_batch, actions2_batch).sum(dim=1)
-            
-            # Convert to probabilities
-            total1 = rewards1.item()
-            total2 = rewards2.item()
+            if is_ensemble:
+                # For ensemble models, expand inputs along ensemble dimension and average predictions
+                ensemble_count = model.ensemble_count
+                
+                # Expand inputs: (1, segment_len, ...) -> (ensemble_count, segment_len, ...)
+                obs1_expanded = obs1_batch.repeat(ensemble_count, 1, 1)
+                actions1_expanded = actions1_batch.repeat(ensemble_count, 1, 1)
+                obs2_expanded = obs2_batch.repeat(ensemble_count, 1, 1)
+                actions2_expanded = actions2_batch.repeat(ensemble_count, 1, 1)
+                
+                # Get predictions from all ensemble members
+                # Shape: (ensemble_count, segment_len, output_dim)
+                pred1_all = model(obs1_expanded, actions1_expanded)
+                pred2_all = model(obs2_expanded, actions2_expanded)
+                
+                # Sum over segment length: (ensemble_count, segment_len, output_dim) -> (ensemble_count, output_dim)
+                rewards1_all = pred1_all.sum(dim=1)  # Shape: (ensemble_count, output_dim)
+                rewards2_all = pred2_all.sum(dim=1)  # Shape: (ensemble_count, output_dim)
+                
+                # Average over ensemble members
+                rewards1 = rewards1_all.mean(dim=0)  # Shape: (output_dim,)
+                rewards2 = rewards2_all.mean(dim=0)  # Shape: (output_dim,)
+                
+                # Sum over output_dim if needed (usually output_dim=1, so this is just squeezing)
+                if rewards1.dim() > 0:
+                    total1 = rewards1.sum().item()
+                else:
+                    total1 = rewards1.item()
+                    
+                if rewards2.dim() > 0:
+                    total2 = rewards2.sum().item()
+                else:
+                    total2 = rewards2.item()
+            else:
+                # For non-ensemble models, use original logic
+                rewards1 = model(obs1_batch, actions1_batch).sum(dim=1)
+                rewards2 = model(obs2_batch, actions2_batch).sum(dim=1)
+                
+                # Convert to probabilities
+                total1 = rewards1.item()
+                total2 = rewards2.item()
             
             # Calculate probabilities
             prob_traj1_better = torch.sigmoid(torch.tensor(total1 - total2)).item()
             prob_traj2_better = torch.sigmoid(torch.tensor(total2 - total1)).item()
             
             # Compute margin
-            if metric == 'predicted_margin':
+            if metric == 'predicted_margin' or metric == 'sec_abs_pred_margin':
                 margin = abs(prob_traj1_better - prob_traj2_better)
-            else:  # for sec_pred_margin, if the first stage of training makes the model have big confidence in the wrong trajectory, we would like to prune it
+            else:  # for sec_pred_margin and sec_abs_pred_margin, use signed margin
+                # The difference between sec_pred_margin and sec_abs_pred_margin is only in pruning:
+                # sec_abs_pred_margin uses absolute value during pruning (handled in prune_dataset)
+                # Both compute the same signed margin here
                 margin = prob_traj2_better - prob_traj1_better
             margins.append(margin)
     
     return margins
+
+
+def compute_ensemble_std_margins(model: LightningModule, dataset: Any, device: str = "cuda") -> List[float]:
+    """
+    Compute ensemble standard deviation of predicted margins for each comparison in the dataset.
+    
+    For each sample, computes the predicted margin (without absolute value) for each ensemble member,
+    then returns the standard deviation across ensemble members.
+    
+    Args:
+        model: Trained reward model (must be ensemble model with ensemble_count > 1)
+        dataset: Dataset containing comparison pairs
+        device: Device to run inference on
+    
+    Returns:
+        List of ensemble standard deviations of predicted margins for each comparison
+    """
+    std_margins = []
+    model.eval()
+    model = model.to(device)  # Move model to device
+    
+    # Check if model is an ensemble model
+    if not (hasattr(model, 'ensemble_count') and model.ensemble_count > 1):
+        raise ValueError("compute_ensemble_std_margins requires an ensemble model with ensemble_count > 1")
+    
+    ensemble_count = model.ensemble_count
+    
+    with torch.no_grad():
+        for i in range(len(dataset)):
+            targets, _ = dataset[i]
+            
+            # Extract observation-action pairs
+            ((obs1, actions1), (obs2, actions2)) = targets
+            
+            # Add batch dimension
+            obs1_batch = obs1.unsqueeze(0).to(device)
+            actions1_batch = actions1.unsqueeze(0).to(device)
+            obs2_batch = obs2.unsqueeze(0).to(device)
+            actions2_batch = actions2.unsqueeze(0).to(device)
+            
+            # Expand inputs: (1, segment_len, ...) -> (ensemble_count, segment_len, ...)
+            obs1_expanded = obs1_batch.repeat(ensemble_count, 1, 1)
+            actions1_expanded = actions1_batch.repeat(ensemble_count, 1, 1)
+            obs2_expanded = obs2_batch.repeat(ensemble_count, 1, 1)
+            actions2_expanded = actions2_batch.repeat(ensemble_count, 1, 1)
+            
+            # Get predictions from all ensemble members
+            # Shape: (ensemble_count, segment_len, output_dim)
+            pred1_all = model(obs1_expanded, actions1_expanded)
+            pred2_all = model(obs2_expanded, actions2_expanded)
+            
+            # Sum over segment length: (ensemble_count, segment_len, output_dim) -> (ensemble_count, output_dim)
+            rewards1_all = pred1_all.sum(dim=1)  # Shape: (ensemble_count, output_dim)
+            rewards2_all = pred2_all.sum(dim=1)  # Shape: (ensemble_count, output_dim)
+            
+            # Sum over output_dim if needed (usually output_dim=1, so this is just squeezing)
+            if rewards1_all.dim() > 1:
+                total1_all = rewards1_all.sum(dim=1)  # Shape: (ensemble_count,)
+            else:
+                total1_all = rewards1_all.squeeze(-1) if rewards1_all.dim() > 0 else rewards1_all
+            
+            if rewards2_all.dim() > 1:
+                total2_all = rewards2_all.sum(dim=1)  # Shape: (ensemble_count,)
+            else:
+                total2_all = rewards2_all.squeeze(-1) if rewards2_all.dim() > 0 else rewards2_all
+            
+            # Calculate predicted margins for each ensemble member (without absolute value)
+            # margin = prob_traj2_better - prob_traj1_better
+            # Use vectorized operations for efficiency
+            diff = total1_all - total2_all  # Shape: (ensemble_count,)
+            prob_traj1_better = torch.sigmoid(diff)  # Shape: (ensemble_count,)
+            prob_traj2_better = torch.sigmoid(-diff)  # Shape: (ensemble_count,)
+            
+            # Compute margins (without absolute value)
+            margins_per_ensemble = prob_traj2_better - prob_traj1_better  # Shape: (ensemble_count,)
+            
+            # Compute standard deviation across ensemble members
+            std_margin = margins_per_ensemble.std().item()
+            std_margins.append(std_margin)
+    
+    return std_margins
+
+
+def compute_info_gain_margins(model: LightningModule, dataset: Any, device: str = "cuda") -> List[float]:
+    """
+    Compute information gain for each comparison in the dataset.
+    
+    For each sample, computes the information gain based on ensemble predictions:
+    - p_k: probability that model k predicts τ_1 is better
+    - mean_p: ensemble average of p_k
+    - total_entropy: entropy of mean_p
+    - avg_entropy: average entropy across ensemble members
+    - info_gain = total_entropy - avg_entropy
+    
+    Args:
+        model: Trained reward model (must be ensemble model with ensemble_count > 1)
+        dataset: Dataset containing comparison pairs
+        device: Device to run inference on
+    
+    Returns:
+        List of information gain values for each comparison
+    """
+    info_gains = []
+    model.eval()
+    model = model.to(device)  # Move model to device
+    
+    # Check if model is an ensemble model
+    if not (hasattr(model, 'ensemble_count') and model.ensemble_count > 1):
+        raise ValueError("compute_info_gain_margins requires an ensemble model with ensemble_count > 1")
+    
+    ensemble_count = model.ensemble_count
+    eps = 1e-8  # Small epsilon to avoid log(0)
+    
+    with torch.no_grad():
+        for i in range(len(dataset)):
+            targets, _ = dataset[i]
+            
+            # Extract observation-action pairs
+            ((obs1, actions1), (obs2, actions2)) = targets
+            
+            # Add batch dimension
+            obs1_batch = obs1.unsqueeze(0).to(device)
+            actions1_batch = actions1.unsqueeze(0).to(device)
+            obs2_batch = obs2.unsqueeze(0).to(device)
+            actions2_batch = actions2.unsqueeze(0).to(device)
+            
+            # Expand inputs: (1, segment_len, ...) -> (ensemble_count, segment_len, ...)
+            obs1_expanded = obs1_batch.repeat(ensemble_count, 1, 1)
+            actions1_expanded = actions1_batch.repeat(ensemble_count, 1, 1)
+            obs2_expanded = obs2_batch.repeat(ensemble_count, 1, 1)
+            actions2_expanded = actions2_batch.repeat(ensemble_count, 1, 1)
+            
+            # Get predictions from all ensemble members
+            # Shape: (ensemble_count, segment_len, output_dim)
+            pred1_all = model(obs1_expanded, actions1_expanded)
+            pred2_all = model(obs2_expanded, actions2_expanded)
+            
+            # Sum over segment length: (ensemble_count, segment_len, output_dim) -> (ensemble_count, output_dim)
+            rewards1_all = pred1_all.sum(dim=1)  # Shape: (ensemble_count, output_dim)
+            rewards2_all = pred2_all.sum(dim=1)  # Shape: (ensemble_count, output_dim)
+            
+            # Sum over output_dim if needed (usually output_dim=1, so this is just squeezing)
+            if rewards1_all.dim() > 1:
+                total1_all = rewards1_all.sum(dim=1)  # Shape: (ensemble_count,)
+            else:
+                total1_all = rewards1_all.squeeze(-1) if rewards1_all.dim() > 0 else rewards1_all
+            
+            if rewards2_all.dim() > 1:
+                total2_all = rewards2_all.sum(dim=1)  # Shape: (ensemble_count,)
+            else:
+                total2_all = rewards2_all.squeeze(-1) if rewards2_all.dim() > 0 else rewards2_all
+            
+            # Calculate p_k: probability that model k predicts τ_1 is better
+            # p_k = sigmoid(total1 - total2)
+            diff = total1_all - total2_all  # Shape: (ensemble_count,)
+            p_k = torch.sigmoid(diff)  # Shape: (ensemble_count,)
+            
+            # Clamp to avoid log(0)
+            p_k = torch.clamp(p_k, min=eps, max=1-eps)
+            
+            # Compute mean_p: ensemble average
+            mean_p = p_k.mean()  # Scalar
+            mean_p = torch.clamp(mean_p, min=eps, max=1-eps)
+            
+            # First term: total_entropy = -mean_p * log(mean_p) - (1-mean_p) * log(1-mean_p)
+            total_entropy = -mean_p * torch.log(mean_p) - (1 - mean_p) * torch.log(1 - mean_p)
+            
+            # Second term: avg_entropy = mean_k[-p_k * log(p_k) - (1-p_k) * log(1-p_k)]
+            individual_entropies = -p_k * torch.log(p_k) - (1 - p_k) * torch.log(1 - p_k)  # Shape: (ensemble_count,)
+            avg_entropy = individual_entropies.mean()  # Scalar
+            
+            # Information gain
+            info_gain = (total_entropy - avg_entropy).item()
+            # if info_gain < 0:
+            #     print(f"Warning: info_gain is negative: {info_gain}")
+            #     import time
+            #     time.sleep(10)
+            info_gains.append(info_gain)
+    
+    return info_gains
 
 
 def prune_dataset(
@@ -855,6 +1078,14 @@ def prune_dataset(
         values_list = getattr(original_dataset, 'predicted_margins', None)
         metric_name = 'predicted_margins (absolute)'
         use_absolute = True
+    elif metric == 'sec_ens_std':
+        values_list = getattr(original_dataset, 'ens_std', None)
+        metric_name = 'sec_ens_std'
+        use_absolute = False
+    elif metric == 'sec_info_gain':
+        values_list = getattr(original_dataset, 'info_gain', None)
+        metric_name = 'sec_info_gain'
+        use_absolute = False
     elif metric == 'gt_return':
         values_list = getattr(original_dataset, 'gap_diffs', None)
         metric_name = 'gap_diffs'

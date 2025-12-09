@@ -460,7 +460,7 @@ def main():
     if args.train_on_pruned_dataset:
         if args.prune_percent is None:
             raise ValueError("--prune-percent is required when training on pruned dataset")
-        if not (0 < args.prune_percent < 1):
+        if not (0 <= args.prune_percent < 1):
             raise ValueError("--prune-percent must be between 0 and 1")
     
     TrainingUtils.set_seeds(args.seed)

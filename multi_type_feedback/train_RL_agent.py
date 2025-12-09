@@ -4,7 +4,6 @@ import os
 import typing
 import glob
 import collections
-from typing import Deque
 
 # register custom envs
 import numpy
@@ -21,6 +20,7 @@ from multi_type_feedback.networks import (
     calculate_single_reward_loss,
 )
 from multi_type_feedback.utils import TrainingUtils
+from multi_type_feedback.callbacks import ReturnStdSACCallback, PredictedRewardCallback
 from train_baselines.exp_manager import ExperimentManager
 
 
@@ -121,33 +121,6 @@ class CustomReward(RewardFn):
             return mean_rewards.cpu().numpy()
 
 
-class PredictedRewardCallback(BaseCallback):
-    """Callback to log predicted reward from reward model in the same format as ground truth reward."""
-    
-    def __init__(self, episode_rewards: Deque[float], *args, **kwargs):
-        """
-        Args:
-            episode_rewards: A queue that episode rewards will be placed into.
-            *args: Passed through to `BaseCallback`.
-            **kwargs: Passed through to `BaseCallback`.
-        """
-        self.episode_rewards = episode_rewards
-        super().__init__(*args, **kwargs)
-    
-    def _on_step(self) -> bool:
-        return True
-    
-    def _on_rollout_start(self) -> None:
-        """Log mean predicted reward at the start of each rollout."""
-        if len(self.episode_rewards) == 0:
-            return
-        mean = sum(self.episode_rewards) / len(self.episode_rewards)
-        assert isinstance(self.logger, sb_logger.Logger)
-        # Log in the same format as ground truth reward (rollout/ep_rew_mean)
-        # but with a suffix to distinguish it as predicted reward
-        self.logger.record("rollout/ep_rew_predicted_mean", mean)
-
-
 def main():
     parser = TrainingUtils.setup_base_parser()
     parser.add_argument(
@@ -161,6 +134,12 @@ def main():
         type=str,
         default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/trained_agents",
         help="Folder for finished feedback RL agents",
+    )
+    parser.add_argument(
+        "--feedback-folder",
+        type=str,
+        default="/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/nopick_feedback/dense",
+        help="Folder to load feedback dataset from",
     )
     parser.add_argument(
         "--feedback-type", type=str, default="evaluative", help="Type of feedback"
@@ -192,9 +171,50 @@ def main():
     parser.add_argument(
         "--cuda_num", type=str,
     )
+    parser.add_argument(
+        "--return-std-log-interval",
+        type=int,
+        default=0,
+        help="For SAC only: log return std every N env steps (0 to disable).",
+    )
+    parser.add_argument(
+        "--return-std-k",
+        type=int,
+        default=5,
+        help="For SAC only: number of base samples k for future policies.",
+    )
+    parser.add_argument(
+        "--return-std-m",
+        type=int,
+        default=2,
+        help="For SAC only: number of gradient steps m per base sample.",
+    )
+    parser.add_argument(
+        "--return-std-episodes",
+        type=int,
+        default=100,
+        help="For SAC only: number of rollout episodes per future policy.",
+    )
+    parser.add_argument(
+        "--n-gradient-samples",
+        type=int,
+        default=256, # default batch size for SAC
+        help="Number of samples to use for gradient covariance matrix computation",
+    )
+    parser.add_argument(
+        "--n-gradient-clusters",
+        type=int,
+        default=5,
+        help="Number of clusters for k-means clustering of gradient covariance matrix",
+    )
     args = parser.parse_args()
     os.environ["CUDA_VISIBLE_DEVICES"] = args.cuda_num
     os.environ["WANDB_DIR"] = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/"
+    
+    if args.reward_model_folder == "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/bt_reward_models/dense":
+        args.feedback_folder = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/bt_feedback/dense"
+    else:
+        args.feedback_folder = "/uufs/chpc.utah.edu/common/home/dbrown-group1/zifan/nopick_feedback/dense"
 
     TrainingUtils.set_seeds(args.seed)
     _, model_id = TrainingUtils.get_model_ids(args)
@@ -212,6 +232,9 @@ def main():
     if args.metric == 'sec_pred_margin':
         seed_suffix = "same_seed" if args.use_same_seed_for_second_stage else "diff_seed"
         model_id = model_id + f"_sec_{seed_suffix}"
+    if args.metric == 'sec_abs_pred_margin':
+        seed_suffix = "same_seed" if args.use_same_seed_for_second_stage else "diff_seed"
+        model_id = model_id + f"_sec_abs_{seed_suffix}"
 
     reward_model_path = (
         os.path.join(args.reward_model_folder, f"{model_id}.ckpt")
@@ -315,6 +338,36 @@ def main():
                     # Add to the callbacks list (callbacks are created in setup_experiment)
                     if hasattr(exp_manager, 'callbacks') and exp_manager.callbacks:
                         exp_manager.callbacks.append(predicted_reward_callback)
+
+            # For SAC only: add ReturnStdSACCallback if enabled
+            if (
+                args.algorithm.lower() == "sac"
+                and args.return_std_log_interval is not None
+                and args.return_std_log_interval > 0
+            ):
+                return_std_callback = ReturnStdSACCallback(
+                    env_name=args.environment,
+                    seed=args.seed,
+                    k=args.return_std_k,
+                    m=args.return_std_m,
+                    eval_episodes=args.return_std_episodes,
+                    log_interval_steps=args.return_std_log_interval,
+                    device=TrainingUtils.get_device(),
+                    verbose=1,
+                    reward_model_path=reward_model_path if args.feedback_type != "baseline" else None,
+                    reward_model_cls=architecture_cls if args.feedback_type != "baseline" else None,
+                    feedback_type=args.feedback_type if args.feedback_type != "baseline" else None,
+                    metric=args.metric,
+                    prune_percent=args.prune_percent,
+                    prune_from_highest=args.prune_from_highest,
+                    algorithm=args.algorithm,
+                    feedback_folder=getattr(args, 'feedback_folder', None),
+                    n_gradient_samples=getattr(args, 'n_gradient_samples', 256),
+                    n_gradient_clusters=getattr(args, 'n_gradient_clusters', 5),
+                )
+                return_std_callback.init_callback(model)
+                if hasattr(exp_manager, "callbacks") and exp_manager.callbacks is not None:
+                    exp_manager.callbacks.append(return_std_callback)
             
             exp_manager.learn(model)
             exp_manager.save_trained_model(model)

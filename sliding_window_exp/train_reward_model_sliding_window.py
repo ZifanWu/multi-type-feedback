@@ -63,7 +63,8 @@ def create_sliding_window_subsets(
     Args:
         dataset: The dataset to create subsets from
         metric: Metric to use for sorting ('s_dist', 'predicted_margin', 'gt_return', 'random')
-        prune_percent: Window size as fraction (e.g., 0.5 means 50% window)
+        prune_percent: Fraction of samples to remove (0.0 to 1.0), same as in prune_dataset
+                      Window size will be (1 - prune_percent) of the dataset
     
     Returns:
         List of Subset objects, each representing a sliding window
@@ -105,7 +106,9 @@ def create_sliding_window_subsets(
         all_sorted_indices = list(range(dataset_size))
     
     # Calculate window size and step size
-    window_size = int(dataset_size * prune_percent)
+    # prune_percent is the fraction to remove, so window size is (1 - prune_percent)
+    keep_percent = 1 - prune_percent
+    window_size = int(dataset_size * keep_percent)
     step_size = int(dataset_size * 0.1)  # 10% step size
     
     # Create sliding windows
@@ -142,7 +145,7 @@ def create_sliding_window_subsets(
             end_pct = 100.0
             print(f"  Window {len(subsets)}: [{start_pct:.1f}%, {end_pct:.1f}%] ({len(subset)} samples)")
     
-    print(f"\nCreated {len(subsets)} sliding window subsets with window size {window_size} ({prune_percent*100:.1f}%)")
+    print(f"\nCreated {len(subsets)} sliding window subsets with window size {window_size} ({keep_percent*100:.1f}% of dataset, removing {prune_percent*100:.1f}%)")
     
     return subsets
 

@@ -104,6 +104,8 @@ class FeedbackDataset(Dataset):
         self.gap_diffs: List[float] = []  # 存储 gap_diff 信息（如果存在）
         self.s_dists: List[float] = []  # 存储比较对的观测距离（comparative 专用）
         self.predicted_margins: List[float] = []  # 存储预测的margin（用于第二轮pruning）
+        self.ens_std: List[float] = []  # 存储ensemble predicted margin的标准差（用于sec_ens_std metric）
+        self.info_gain: List[float] = []  # 存储信息增益（用于sec_info_gain metric）
         # Store original preferences and opt_gaps for computing signed gap_diff
         self.original_preferences: List[Tuple] = []  # Store original preference tuples (seg_a_idx, seg_b_idx, pred, ...)
         self.original_opt_gaps: List[float] = []  # Store original opt_gaps from feedback_data
@@ -534,6 +536,20 @@ class FeedbackDataset(Dataset):
         This is called after initial training to add model predictions.
         """
         self.predicted_margins = margins
+    
+    def add_ens_std(self, ens_std_values: List[float]):
+        """
+        Add ensemble standard deviation of predicted margins to the dataset.
+        This is called after training to add ensemble std values for pruning.
+        """
+        self.ens_std = ens_std_values
+    
+    def add_info_gain(self, info_gain_values: List[float]):
+        """
+        Add information gain values to the dataset.
+        This is called after training to add info gain values for pruning.
+        """
+        self.info_gain = info_gain_values
 
 
 class LoadFeedbackDataset(FeedbackDataset):
